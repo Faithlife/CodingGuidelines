@@ -135,11 +135,17 @@ if (-not [string]::IsNullOrWhiteSpace($WorkerScriptListPath)) {
 	$workerPayload = Get-Content -LiteralPath $WorkerScriptListPath -Raw | ConvertFrom-Json -AsHashtable
 	$workerFailedPaths = [System.Collections.Generic.List[string]]::new()
 
+	# Disable Pester's unused TestRegistry, whose shared HKCU key races across parallel Windows workers.
+	$pesterConfiguration = New-PesterConfiguration
+	$pesterConfiguration.TestRegistry.Enabled = $false
+	$pesterConfiguration.Run.PassThru = $true
+
 	foreach ($scriptFullPath in @($workerPayload.scripts)) {
 		$displayPath = GetRelativeDisplayPath -RootPath $repositoryRoot -ChildPath $scriptFullPath
 		Write-Host "Running $displayPath"
 
-		$testResult = Invoke-Pester -Path $scriptFullPath -PassThru
+		$pesterConfiguration.Run.Path = $scriptFullPath
+		$testResult = Invoke-Pester -Configuration $pesterConfiguration
 
 		if ($testResult.FailedCount -gt 0) {
 			$workerFailedPaths.Add($displayPath)
