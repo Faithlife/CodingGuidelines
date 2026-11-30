@@ -209,4 +209,15 @@ if ($changedPaths.Count -eq 1 -and $changedPaths[0] -eq 'apm.lock.yaml') {
 	if ($LASTEXITCODE -ne 0) {
 		throw 'Failed to revert apm.lock.yaml.'
 	}
+
+	# apm 0.37+ binds its deployment receipts to the lockfile it just wrote, via the checkout identity
+	# in .apm-local (which ignores itself). Once that lockfile is reverted, a later apm install would
+	# find receipts that match the deployed skill files but not apm.lock.yaml, and would refuse to
+	# touch those files ("no trustworthy local deployment baseline"). Removing the identity makes the
+	# next install treat the checkout as fresh, which adopts files identical to what apm deploys.
+	$localStateDirectory = Join-Path (Get-Location).ProviderPath '.apm-local'
+	if (Test-Path -LiteralPath $localStateDirectory) {
+		Write-Host 'Removing .apm-local because its deployment receipts were bound to the reverted apm.lock.yaml.'
+		Remove-Item -LiteralPath $localStateDirectory -Recurse -Force
+	}
 }

@@ -413,7 +413,7 @@ exit 0
 		}
 	}
 
-	It 'reverts apm.lock.yaml when it is the only changed file' {
+	It 'reverts apm.lock.yaml and removes .apm-local when the lock file is the only changed file' {
 		# Set up a repository where apm can only update the lock file.
 		$testDirectory = New-TemporaryDirectory
 		$toolDirectory = New-TemporaryDirectory
@@ -423,7 +423,8 @@ exit 0
 		$originalLockContent = "packages:`n  sample: 1.0.0`n"
 
 		try {
-			# Arrange committed apm files and a fake command that modifies the lock file.
+			# Arrange committed apm files and a fake command that modifies the lock file and records a
+			# self-ignoring checkout identity, as apm 0.37+ does.
 			[System.IO.File]::WriteAllText($lockFilePath, $originalLockContent, $utf8)
 			[System.IO.File]::WriteAllText((Join-Path $testDirectory 'apm.yml'), "packages: []`ntargets:`n- copilot`n", $utf8)
 			Initialize-TestRepository -Path $testDirectory
@@ -432,18 +433,25 @@ exit 0
 @echo off
 setlocal
 >> "%CD%\apm.lock.yaml" echo updated: true
+if not exist "%CD%\.apm-local" mkdir "%CD%\.apm-local"
+> "%CD%\.apm-local\.gitignore" echo *
+> "%CD%\.apm-local\installation" echo 0123456789abcdef0123456789abcdef
 exit /b 0
 '@ -BashScript @'
 #!/usr/bin/env bash
 printf 'updated: true\n' >> "$PWD/apm.lock.yaml"
+mkdir -p "$PWD/.apm-local"
+printf '*\n' > "$PWD/.apm-local/.gitignore"
+printf '0123456789abcdef0123456789abcdef\n' > "$PWD/.apm-local/installation"
 exit 0
 '@
 			$env:PATH = $toolDirectory + [System.IO.Path]::PathSeparator + $originalPath
 
-			# Run the convention and assert the lock-only change is reverted.
+			# Run the convention and assert the lock-only change is reverted along with the receipts bound to it.
 			{ Invoke-ConventionScript -ScriptPath $conventionScriptPath -RepositoryRoot $testDirectory -InputPath $inputPath } | Should -Not -Throw
 			(Get-Content -LiteralPath $lockFilePath -Raw) | Should -Be $originalLockContent
 			(Get-GitStatusLines -TestDirectory $testDirectory) | Should -BeNullOrEmpty
+			Test-Path -LiteralPath (Join-Path $testDirectory '.apm-local') | Should -Be $false
 		}
 		finally {
 			# Restore process state and remove temporary repositories.
@@ -475,19 +483,26 @@ exit 0
 setlocal
 >> "%CD%\apm.lock.yaml" echo updated: true
 >> "%CD%\package.json" echo // updated
+if not exist "%CD%\.apm-local" mkdir "%CD%\.apm-local"
+> "%CD%\.apm-local\.gitignore" echo *
+> "%CD%\.apm-local\installation" echo 0123456789abcdef0123456789abcdef
 exit /b 0
 '@ -BashScript @'
 #!/usr/bin/env bash
 printf 'updated: true\n' >> "$PWD/apm.lock.yaml"
 printf '// updated\n' >> "$PWD/package.json"
+mkdir -p "$PWD/.apm-local"
+printf '*\n' > "$PWD/.apm-local/.gitignore"
+printf '0123456789abcdef0123456789abcdef\n' > "$PWD/.apm-local/installation"
 exit 0
 '@
 			$env:PATH = $toolDirectory + [System.IO.Path]::PathSeparator + $originalPath
 
-			# Run the convention and assert it preserves meaningful apm changes.
+			# Run the convention and assert it preserves meaningful apm changes and the receipts bound to them.
 			{ Invoke-ConventionScript -ScriptPath $conventionScriptPath -RepositoryRoot $testDirectory -InputPath $inputPath } | Should -Not -Throw
 			(Get-Content -LiteralPath $lockFilePath -Raw) | Should -Match 'updated: true'
 			Get-GitStatusLines -TestDirectory $testDirectory | Should -Be @(' M apm.lock.yaml', ' M package.json')
+			Test-Path -LiteralPath (Join-Path $testDirectory '.apm-local' 'installation') | Should -Be $true
 		}
 		finally {
 			# Restore process state and remove temporary repositories.
