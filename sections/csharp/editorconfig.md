@@ -758,6 +758,12 @@ dotnet_diagnostic.CA1873.severity = suggestion
 The `LoggerMessage` pattern is overkill for most projects.
 
 ```editorconfig
+dotnet_diagnostic.CA1859.severity = none
+```
+
+Declaring variables, parameters, and return types as interfaces or base types is often better design than using concrete types for marginal performance gains.
+
+```editorconfig
 dotnet_diagnostic.CA1861.severity = suggestion
 ```
 
