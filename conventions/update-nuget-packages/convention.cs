@@ -48,9 +48,12 @@ internal sealed class UpdateNugetPackagesApp
 		{
 			var absolutePath = Path.Combine(repositoryRoot, relativePath);
 			var content = FileContent.Read(absolutePath);
-			var references = Path.GetFileName(relativePath).Equals("dotnet-tools.json", StringComparison.OrdinalIgnoreCase) ?
+			var fileName = Path.GetFileName(relativePath);
+			var references = fileName.Equals("dotnet-tools.json", StringComparison.OrdinalIgnoreCase) ?
 				ReferenceFinder.FindDotNetToolReferences(relativePath, content.Text) :
-				ReferenceFinder.FindXmlReferences(relativePath, content.Text);
+				fileName.Equals("aspire.config.json", StringComparison.OrdinalIgnoreCase) ?
+					ReferenceFinder.FindAspireSdkReference(relativePath, content.Text) :
+					ReferenceFinder.FindXmlReferences(relativePath, content.Text);
 
 			if (references.Count != 0)
 				referencesByFile.Add(relativePath, references);
@@ -64,7 +67,9 @@ internal sealed class UpdateNugetPackagesApp
 		// Returns the eligible versions that support every target framework using the reference, newest first.
 		async Task<List<NuGetVersion>> GetAllowedVersionsAsync(VersionReference reference, NuGetVersion currentVersion)
 		{
-			var rule = input.GetEffectiveRule(reference.PackageId);
+			var rule = reference.Kind == "aspire-sdk" ?
+				new EffectiveRule { PublishCooldownPolicy = PublishCooldown.None } :
+				input.GetEffectiveRule(reference.PackageId);
 			if (rule.VersionPolicy == VersionPolicy.NoUpdate)
 				return [];
 
@@ -138,7 +143,7 @@ internal sealed class UpdateNugetPackagesApp
 					replacementsByFile.Add(relativePath, fileReplacements);
 				}
 
-				fileReplacements.Add(new Replacement(reference.SpanStart, reference.SpanLength, reference.CurrentVersion, selectedVersionText, reference.Line, reference.PackageId));
+				fileReplacements.Add(new Replacement(reference.SpanStart, reference.SpanLength, reference.OriginalText ?? reference.CurrentVersion, selectedVersionText, reference.Line, reference.PackageId));
 				foreach (var groupReference in groupReferences)
 					updatedPackageSummaries.Add(string.Create(CultureInfo.InvariantCulture, $"{groupReference.PackageId} {selectedVersionText} (from {groupReference.CurrentVersion})"));
 			}
@@ -168,7 +173,8 @@ internal sealed class UpdateNugetPackagesApp
 	private static bool IsSupportedPath(string relativePath)
 	{
 		var fileName = Path.GetFileName(relativePath);
-		if (fileName.Equals("dotnet-tools.json", StringComparison.OrdinalIgnoreCase))
+		if (fileName.Equals("dotnet-tools.json", StringComparison.OrdinalIgnoreCase) ||
+			fileName.Equals("aspire.config.json", StringComparison.OrdinalIgnoreCase))
 			return true;
 
 		var extension = Path.GetExtension(relativePath);
@@ -430,7 +436,7 @@ internal enum VersionPolicy
 	Exact
 }
 
-internal sealed record VersionReference(string RelativePath, string PackageId, string CurrentVersion, int SpanStart, int SpanLength, int Line, string Kind);
+internal sealed record VersionReference(string RelativePath, string PackageId, string CurrentVersion, int SpanStart, int SpanLength, int Line, string Kind, string? OriginalText = null);
 internal sealed record Replacement(int Start, int Length, string OldText, string NewText, int Line, string PackageId);
 
 // Frameworks are the dependency group target frameworks; null means the package declares none and is treated as compatible.
@@ -855,6 +861,43 @@ internal sealed class TargetFrameworkResolver
 
 internal static class ReferenceFinder
 {
+	public static List<VersionReference> FindAspireSdkReference(string relativePath, string text)
+	{
+		var bytes = Encoding.UTF8.GetBytes(text);
+		var reader = new Utf8JsonReader(bytes);
+		VersionReference? reference = null;
+		var inSdk = false;
+
+		while (reader.Read())
+		{
+			if (reader.TokenType == JsonTokenType.PropertyName && reader.CurrentDepth == 1 && reader.ValueTextEquals("sdk"))
+			{
+				reader.Read();
+				inSdk = reader.TokenType == JsonTokenType.StartObject;
+				reference = null;
+			}
+			else if (inSdk && reader.TokenType == JsonTokenType.EndObject && reader.CurrentDepth == 1)
+			{
+				inSdk = false;
+			}
+			else if (inSdk && reader.TokenType == JsonTokenType.PropertyName && reader.CurrentDepth == 2 && reader.ValueTextEquals("version"))
+			{
+				reader.Read();
+				reference = null;
+				if (reader.TokenType != JsonTokenType.String)
+					continue;
+
+				var valueStart = Encoding.UTF8.GetCharCount(bytes.AsSpan(0, checked((int) reader.TokenStartIndex + 1)));
+				var valueLength = Encoding.UTF8.GetCharCount(bytes.AsSpan(checked((int) reader.TokenStartIndex + 1), checked((int) (reader.BytesConsumed - reader.TokenStartIndex - 2))));
+				var value = reader.GetString()!;
+				if (IsSupportedLiteralVersion(value))
+					reference = new VersionReference(relativePath, "Aspire.AppHost.Sdk", value, valueStart, valueLength, GetLineNumber(text, valueStart), "aspire-sdk", text.Substring(valueStart, valueLength));
+			}
+		}
+
+		return reference is null ? [] : [reference];
+	}
+
 	public static List<VersionReference> FindXmlReferences(string relativePath, string text)
 	{
 		ValidateXml(relativePath, text);

@@ -1,6 +1,6 @@
 # update-nuget-packages
 
-Updates git-tracked NuGet package references, MSBuild SDK references, and local .NET tool manifest versions by replacing only version text spans in supported project and manifest files.
+Updates git-tracked NuGet package references, MSBuild SDK references, local .NET tool manifest versions, and configured Aspire SDK versions by replacing only version text spans in supported project and manifest files.
 
 ## Settings
 
@@ -16,11 +16,13 @@ Rule properties:
 
 ## Behavior
 
-The convention requires the target directory to be inside a git worktree and only edits files reported by `git ls-files`. It scans git-tracked `*.csproj`, `*.props`, `*.targets`, and any `dotnet-tools.json` file.
+The convention requires the target directory to be inside a git worktree and only edits files reported by `git ls-files`. It scans git-tracked `*.csproj`, `*.props`, `*.targets`, `dotnet-tools.json`, and `aspire.config.json` files.
 
 Package metadata is resolved from enabled NuGet package sources configured for the repository, including sources inherited from `nuget.config`. Non-HTTP package sources such as local folders are supported; because those sources use local file timestamps rather than package publish timestamps, their versions are treated as old enough for the publish-date cutoff.
 
 By default, only versions published on or before the Tuesday before the last Tuesday are eligible. This gives newly published packages at least one full week before the convention can select them. A matching rule can set `publish-cooldown: none` for some packages while leaving the default cooldown in place for others, such as third-party packages.
+
+When an `aspire.config.json` file specifies `sdk.version`, the convention updates it to the latest stable, listed `Aspire.AppHost.Sdk` version without a publish cooldown, independently of other package updates and package rules. It does not add a missing SDK or downgrade a newer version.
 
 Package references are only updated to versions that support the target frameworks of the projects that use them, based on the target frameworks of the package's dependency groups. A reference in a project file uses that project's frameworks, a `PackageVersion` in `Directory.Packages.props` uses the frameworks of every project that references the package, and a reference in another `.props` or `.targets` file uses the frameworks of every project below it. Project frameworks are read from literal `TargetFramework` and `TargetFrameworks` values in the project file or in a `Directory.Build.props` file above it, resolving simple property references; otherwise SDK-style projects are evaluated with `dotnet msbuild -getProperty`. When some project frameworks can't be determined, the convention does not update to a version that drops a framework supported by the current version. Packages without dependency groups are treated as compatible, and MSBuild SDK and .NET tool versions are not checked. When a newer version is skipped because of target frameworks, the convention prints a line such as `Example.Package held at 1.1.0: 2.0.0 does not support net472`.
 

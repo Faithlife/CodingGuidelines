@@ -227,6 +227,84 @@ Describe 'update-nuget-packages convention' {
 		}
 	}
 
+	It 'updates a tracked Aspire SDK independently to the latest stable version' {
+		$testDirectory = New-TemporaryDirectory
+
+		try {
+			Initialize-TestRepository -Path $testDirectory
+			$configPath = Join-Path $testDirectory 'aspire.config.json'
+			$untrackedConfigPath = Join-Path $testDirectory 'untracked' 'aspire.config.json'
+			$content = @'
+{
+  "appHost": { "version": "1.0.0", "name": "café" },
+  "s\u0064k": { "nested": { "version": "2.0.0" }, "version": "17.0.\u0030" }
+}
+'@
+			WriteTestFile -Path $configPath -Content $content
+			AddAndCommitAll -TestDirectory $testDirectory -Message 'Add Aspire configuration'
+			WriteTestFile -Path $untrackedConfigPath -Content $content
+
+			$metadataPath = WriteMetadataFile -Packages @{
+				'Aspire.AppHost.Sdk' = @(
+					@{ version = '17.0.1'; publishedUtc = '2026-05-10T00:00:00Z'; listed = $true },
+					@{ version = '17.0.2'; publishedUtc = '2026-05-27T00:00:00Z'; listed = $true },
+					@{ version = '18.0.0-preview.1'; publishedUtc = '2026-05-27T00:00:00Z'; listed = $true },
+					@{ version = '19.0.0'; publishedUtc = '2026-05-27T00:00:00Z'; listed = $false }
+				)
+			}
+			$settings = @{
+				'test-package-metadata-file' = $metadataPath
+				'now-utc' = '2026-05-27T12:00:00Z'
+			}
+			$output = InvokeUpdateNugetPackagesConvention -TestDirectory $testDirectory -Settings $settings
+
+			(Get-Content -LiteralPath $configPath -Raw) | Should -Be $content.Replace('"version": "17.0.\u0030"', '"version": "17.0.2"')
+			(Get-Content -LiteralPath $untrackedConfigPath -Raw) | Should -Be $content
+			(@($output | ForEach-Object { $_.ToString() }) -join "`n") | Should -Be "1 packages updated:`n- Aspire.AppHost.Sdk 17.0.2 (from 17.0.0)"
+
+			AddAndCommitPaths -TestDirectory $testDirectory -Paths @('aspire.config.json') -Message 'Update Aspire SDK'
+			$secondOutput = InvokeUpdateNugetPackagesConvention -TestDirectory $testDirectory -Settings $settings
+			@($secondOutput).Count | Should -Be 0
+			@(Get-GitStatusLines -TestDirectory $testDirectory) | Should -Contain '?? untracked/'
+		}
+		finally {
+			Remove-Item -LiteralPath $testDirectory -Recurse -Force
+		}
+	}
+
+	It 'leaves Aspire configurations without a usable SDK version unchanged' {
+		$testDirectory = New-TemporaryDirectory
+
+		try {
+			Initialize-TestRepository -Path $testDirectory
+			$contents = @{
+				'no-sdk\aspire.config.json' = '{"appHost":{"version":"1.0.0"}}'
+				'no-version\aspire.config.json' = '{"sdk":{"nested":{"version":"1.0.0"}}}'
+				'non-object\aspire.config.json' = '{"sdk":"1.0.0"}'
+				'non-string\aspire.config.json' = '{"sdk":{"version":123}}'
+				'newer\aspire.config.json' = '{"sdk":{"version":"20.0.0"}}'
+			}
+			foreach ($relativePath in $contents.Keys) {
+				WriteTestFile -Path (Join-Path $testDirectory $relativePath) -Content $contents[$relativePath]
+			}
+			AddAndCommitAll -TestDirectory $testDirectory -Message 'Add Aspire configurations'
+			$metadataPath = WriteMetadataFile -Packages @{
+				'Aspire.AppHost.Sdk' = @(@{ version = '17.0.2'; publishedUtc = '2026-05-27T00:00:00Z'; listed = $true })
+			}
+
+			$output = InvokeUpdateNugetPackagesConvention -TestDirectory $testDirectory -Settings @{
+				'test-package-metadata-file' = $metadataPath
+				'now-utc' = '2026-05-27T12:00:00Z'
+			}
+
+			@($output).Count | Should -Be 0
+			@(Get-GitStatusLines -TestDirectory $testDirectory).Count | Should -Be 0
+		}
+		finally {
+			Remove-Item -LiteralPath $testDirectory -Recurse -Force
+		}
+	}
+
 	It 'honors version and prerelease rules' {
 		$testDirectory = New-TemporaryDirectory
 
